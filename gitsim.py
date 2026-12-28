@@ -47,12 +47,14 @@ class GitSim:
         c1 = self._make_commit("初始提交：添加 README", None, {"README.md": readme})
         self.branches["main"] = c1
         self.commits.append({"hash": c1, "msg": "初始提交：添加 README", "parent": None,
+                             "second_parent": None, "branch": "main",
                              "tree": {"README.md": readme}})
 
         tree2 = {"README.md": readme, "app.py": app}
         c2 = self._make_commit("添加 app.py", c1, tree2)
         self.branches["main"] = c2
-        self.commits.append({"hash": c2, "msg": "添加 app.py", "parent": c1, "tree": tree2})
+        self.commits.append({"hash": c2, "msg": "添加 app.py", "parent": c1,
+                             "second_parent": None, "branch": "main", "tree": tree2})
 
         self.head_tree = dict(tree2)
         self.index = dict(tree2)
@@ -295,7 +297,9 @@ class GitSim:
 
         parent = self._head()
         h = self._hash()
-        self.commits.append({"hash": h, "msg": msgs[0], "parent": parent, "tree": dict(new_tree)})
+        self.commits.append({"hash": h, "msg": msgs[0], "parent": parent,
+                             "second_parent": None, "branch": self.current_branch,
+                             "tree": dict(new_tree)})
         self.branches[self.current_branch] = h
         self.head_tree = dict(new_tree)
         self.index = dict(new_tree)
@@ -485,7 +489,9 @@ class GitSim:
         parent = self._head()
         h = self._hash()
         self.commits.append({
-            "hash": h, "msg": f"Merge branch '{name}'", "parent": parent, "tree": dict(merged),
+            "hash": h, "msg": f"Merge branch '{name}'", "parent": parent,
+            "second_parent": self.branches[name], "branch": self.current_branch,
+            "tree": dict(merged),
         })
         self.branches[self.current_branch] = h
         self.head_tree = dict(merged)
@@ -566,6 +572,91 @@ class GitSim:
                 self.working = dict(self.head_tree)
             return f"HEAD 现在指向 {parent or '(空)'}"
         return f"error: 不支持的目标 '{target}'，本模拟器只支持 HEAD~1"
+
+    # ---------- 可视化数据 ----------
+    def graph_data(self):
+        """返回提交图谱的 ECharts 数据：categories / nodes / links。"""
+        branch_x = {}
+        if "main" in self.branches:
+            branch_x["main"] = 0
+        side = 0
+        for b in sorted(self.branches):
+            if b in branch_x:
+                continue
+            side += 1
+            sign = 1 if side % 2 == 1 else -1
+            branch_x[b] = sign * ((side + 1) // 2)
+
+        categories = [{"name": b} for b in self.branches]
+        cat_idx = {b: i for i, b in enumerate(self.branches)}
+
+        head = self._head()
+        n = len(self.commits)
+        nodes = []
+        links = []
+        for i, c in enumerate(self.commits):
+            b = c.get("branch", "main")
+            x = branch_x.get(b, 0) * 170
+            y = (n - 1 - i) * 68
+            is_head = c["hash"] == head
+            refs = [bn for bn, ch in self.branches.items() if ch == c["hash"]]
+            tooltip = c["hash"] + " " + c["msg"]
+            if refs:
+                tooltip += "（" + "、".join(refs) + "）"
+            nodes.append({
+                "name": c["hash"],
+                "x": x,
+                "y": y,
+                "category": cat_idx.get(b, 0),
+                "symbolSize": 34 if is_head else 22,
+                "label": {
+                    "show": True,
+                    "formatter": c["hash"][:7],
+                    "position": "right",
+                    "fontSize": 11,
+                },
+                "tooltip": {"formatter": tooltip},
+                "itemStyle": {
+                    "borderWidth": 3 if is_head else 0,
+                    "borderColor": "#1B1B1B",
+                },
+            })
+            if c.get("parent"):
+                links.append({"source": c["parent"], "target": c["hash"]})
+            if c.get("second_parent"):
+                links.append({"source": c["second_parent"], "target": c["hash"]})
+        return categories, nodes, links
+
+    def file_status(self):
+        """返回三区文件状态列表：[{文件, 状态, 工作区, 暂存区, HEAD}]。"""
+        all_files = set(self.working) | set(self.index) | set(self.head_tree)
+        rows = []
+        for f in sorted(all_files):
+            in_w = f in self.working
+            in_i = f in self.index
+            in_h = f in self.head_tree
+            if in_w and not in_i and not in_h:
+                status = "未跟踪"
+            elif in_i and not in_h:
+                status = "新文件（已暂存）"
+            elif in_i and in_h and self.index[f] != self.head_tree[f]:
+                status = "已修改（已暂存）"
+            elif in_w and in_i and self.working[f] != self.index[f]:
+                status = "已修改（未暂存）"
+            elif not in_i and in_h:
+                status = "已删除（已暂存）"
+            elif not in_w and in_i:
+                status = "已删除（未暂存）"
+            else:
+                status = "干净"
+            rows.append({
+                "文件": f,
+                "状态": status,
+                "工作区": "✓" if in_w else "—",
+                "暂存区": "✓" if in_i else "—",
+                "HEAD": "✓" if in_h else "—",
+            })
+        return rows
 
     # ---------- 帮助 ----------
     def _help(self):
